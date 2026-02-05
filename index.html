@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>vCard 변환기</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            max-width: 800px;
+            margin: 40px auto;
+            padding: 20px;
+            background-color: #f4f4f9;
+            color: #333;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+        }
+        h1 { margin-top: 0; color: #2c3e50; font-size: 24px; }
+        .section { margin-bottom: 25px; }
+        label { display: block; margin-bottom: 8px; font-weight: bold; color: #555; }
+        
+        /* 설명 박스 */
+        .info-box {
+            background-color: #e8f4fd;
+            padding: 15px;
+            border-radius: 8px;
+            border-left: 5px solid #3498db;
+            font-size: 0.9em;
+            line-height: 1.6;
+        }
+        code {
+            background-color: #fff;
+            padding: 2px 6px;
+            border-radius: 4px;
+            border: 1px solid #ccc;
+            font-family: monospace;
+            color: #d63384;
+        }
+
+        /* 입력 폼 스타일 */
+        input[type="text"], input[type="file"] {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            box-sizing: border-box; /* padding 포함 크기 계산 */
+            font-size: 16px;
+        }
+        input[type="text"]:focus {
+            border-color: #3498db;
+            outline: none;
+        }
+
+        /* 버튼 스타일 */
+        button {
+            background-color: #2ecc71;
+            color: white;
+            border: none;
+            padding: 14px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            transition: background 0.2s;
+        }
+        button:disabled { background-color: #bdc3c7; cursor: not-allowed; }
+        button:hover:not(:disabled) { background-color: #27ae60; }
+
+        /* 결과 영역 */
+        textarea {
+            width: 100%;
+            height: 250px;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-family: "D2Coding", monospace;
+            white-space: pre;
+            background-color: #f8f9fa;
+            font-size: 13px;
+            box-sizing: border-box;
+        }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>📇 연락처 vCard 패턴 변환기</h1>
+    
+    <div class="section">
+        <label>1. CSV 파일 선택 (26행번 연락처.csv)</label>
+        <input type="file" id="csvFileInput" accept=".csv, text/csv, .pdf, .doc, .docx, application/octet-stream">
+    </div>
+
+    <div class="section">
+        <label>2. 변환 패턴 입력 (주소록 이름 구성용)</label>
+        <div class="info-box">
+            아래 변수를 사용하여 원하는 형식을 만드세요.<br>
+            - 이름: <code>${Name}</code> <br>
+            예시: <code>🏦 BOK ${Name} 26 동기</code>
+        </div>
+        <input type="text" id="patternInput" placeholder="예: 🏦 BOK ${Name} 26 동기" value="🏦 BOK ${Name} 26 동기">
+    </div>
+
+    <div class="section">
+        <button id="convertBtn" disabled>변환 시작</button>
+    </div>
+
+    <div id="resultArea" class="hidden">
+        <div class="section">
+            <label>변환 결과 미리보기</label>
+            <textarea id="previewBox" readonly></textarea>
+        </div>
+        <button id="downloadBtn" style="background-color: #3498db;">📥 .vcf 파일 다운로드</button>
+    </div>
+</div>
+
+<script>
+    let csvContent = null;
+
+    // 1. 파일 선택 리스너
+    document.getElementById('csvFileInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = function(event) {
+            csvContent = event.target.result;
+            document.getElementById('convertBtn').disabled = false;
+        };
+        reader.readAsText(file, 'UTF-8');
+    });
+
+    // 2. Quoted-Printable 인코딩 함수 (이모지 포함 UTF-8 완벽 지원)
+    function encodeQuotedPrintable(str) {
+        const encoder = new TextEncoder();
+        const bytes = encoder.encode(str);
+        let output = '';
+        
+        for (let byte of bytes) {
+            // ASCII 문자(33~126) 중 '='(61) 제외하고 안전한 문자만 그대로 표시
+            // vCard 호환성을 위해 최대한 인코딩하는 것이 안전함
+            if ((byte >= 33 && byte <= 126) && byte !== 61) {
+                output += String.fromCharCode(byte);
+            } else {
+                // 16진수로 변환 (=0A, =E2 등)
+                output += '=' + byte.toString(16).toUpperCase().padStart(2, '0');
+            }
+        }
+        return output;
+    }
+
+    // 3. 패턴 적용 및 vCard 생성 로직
+    document.getElementById('convertBtn').addEventListener('click', function() {
+        if (!csvContent) {
+            alert("CSV 파일을 먼저 업로드해주세요.");
+            return;
+        }
+
+        const pattern = document.getElementById('patternInput').value;
+        const lines = csvContent.split(/\r?\n/);
+        
+        // 헤더 파싱 (컬럼 위치 찾기)
+        if (lines.length < 1) return;
+        const headers = lines[0].split(',').map(h => h.trim());
+        
+        const nameIndex = headers.indexOf('Name');
+        const phoneIndex = headers.indexOf('Phone 1 - Value');
+
+        if (nameIndex === -1) {
+            alert("'Name' 컬럼을 찾을 수 없습니다. CSV 파일을 확인해주세요.");
+            return;
+        }
+
+        let vcardResult = "";
+        let count = 0;
+
+        // 데이터 줄 반복 (i=1부터)
+        for (let i = 1; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (!line) continue;
+
+            // CSV 쉼표 분리 (따옴표 처리는 약식으로 진행)
+            const parts = line.split(',');
+            
+            // 데이터 추출
+            const rawName = parts[nameIndex] ? parts[nameIndex].trim() : "";
+            const rawPhone = (phoneIndex !== -1 && parts[phoneIndex]) ? parts[phoneIndex].trim().replaceAll("+82 ","").replaceAll("-","") : "";
+            
+            // 데이터가 없으면 건너뜀
+            if (!rawName) continue;
+
+            // 1. 사용자 패턴 적용 (Template Literal 방식)
+            let finalNameStr = pattern;
+            finalNameStr = finalNameStr.replace(/\${Name}/g, rawName);
+            finalNameStr = finalNameStr.replace(/\${Phone}/g, rawPhone);
+
+            // 2. 이름 인코딩 (Quoted-Printable)
+            const encodedName = encodeQuotedPrintable(finalNameStr);
+
+            // 3. 전화번호 정제 (vCard TEL 필드용: 숫자만 남기기)
+            // 사용자가 패턴에 쓸 때는 원본(rawPhone)을 쓰고, 실제 전화 걸기용 필드에는 숫자만 남김
+            const cleanPhone = rawPhone.replace(/[^0-9+]/g, '');
+
+            // 4. vCard 블록 조립
+            const vcardEntry = 
+`BEGIN:VCARD
+VERSION:2.1
+N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;${encodedName};;;
+FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:${encodedName}
+TEL;CELL:${cleanPhone}
+END:VCARD
+`;
+            vcardResult += vcardEntry;
+            count++;
+        }
+
+        // 결과 표시
+        const previewBox = document.getElementById('previewBox');
+        previewBox.value = vcardResult;
+        
+        // UI 업데이트
+        document.getElementById('resultArea').classList.remove('hidden');
+        
+        // 다운로드 버튼 연결
+        const downloadBtn = document.getElementById('downloadBtn');
+        downloadBtn.onclick = function() {
+            const blob = new Blob([vcardResult], { type: 'text/vcard;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `갤럭시 연락처 변환_(${count}개).vcf`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        };
+    });
+</script>
+
+</body>
+</html>
